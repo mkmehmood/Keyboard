@@ -35,7 +35,7 @@ data class Word(
 
 @Dao
 interface ClipDao {
-    @Query("SELECT * FROM clips WHERE (:q = '' OR preview LIKE '%' || :q || '%') ORDER BY pinned DESC, createdAt DESC")
+    @Query("SELECT * FROM clips WHERE (:q = '' OR preview LIKE '%' || :q || '%' ESCAPE '\\' OR inlineText LIKE '%' || :q || '%' ESCAPE '\\') ORDER BY pinned DESC, createdAt DESC")
     fun observe(q: String): Flow<List<Clip>>
     @Insert suspend fun insert(c: Clip): Long
     @Update suspend fun update(c: Clip)

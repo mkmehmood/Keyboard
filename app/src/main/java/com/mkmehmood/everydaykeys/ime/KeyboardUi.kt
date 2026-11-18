@@ -1,6 +1,9 @@
 package com.mkmehmood.everydaykeys.ime
 
 import android.os.Build
+import android.view.View
+import android.view.ViewGroup
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -28,6 +31,7 @@ import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -41,6 +45,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -202,6 +207,7 @@ private fun KeyboardContent(svc: EveryDayKeysService) {
         Modifier.fillMaxWidth()
             .background(base.bg)
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+            .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom))
             .onSizeChanged { rootW = it.width },
         contentAlignment = align
     ) {
@@ -217,25 +223,28 @@ private fun KeyboardContent(svc: EveryDayKeysService) {
         }
         // the move handle in resize mode slides the keys sideways inside the space the width setting frees up
         val shiftPx = (p.int("kbShift").coerceIn(-100, 100) / 100f * (1f - keyScale(p)) * rootW / 2f).toInt()
-        Column(Modifier.fillMaxWidth(if (oh == "off") 1f else 0.78f).offset { IntOffset(shiftPx, 0) }.padding(horizontal = 4.dp, vertical = 4.dp)) {
+        Column(Modifier.fillMaxWidth(if (oh == "off") 1f else 0.78f).offset { IntOffset(shiftPx, 0) }.padding(horizontal = 5.dp, vertical = 5.dp)) {
             if (svc.progress != null) ProgressCard(svc, c)
-            // only the letter pad has the suggestion strip; the number pad, symbols and every panel have nothing above their keys
+            val hasAutofillBar = svc.panel == Panel.NONE && svc.mode != Mode.LETTERS && svc.inlineSuggestions.isNotEmpty()
+            // the letter pad always reserves the strip; numpad/symbols also show it when inline autofill chips arrive
             val n = svc.notice
             if (n != null) NoticeBar(c, n)
-            else if (svc.panel == Panel.NONE && svc.mode == Mode.LETTERS) Strip(svc, c)
+            else if (svc.panel == Panel.NONE && (svc.mode == Mode.LETTERS || hasAutofillBar)) Strip(svc, c)
             when (svc.panel) {
                 Panel.NONE -> {
-                    // the letter pad sets the keyboard's height (strip + keys); the number pad and symbols grow to the same height so the keyboard never shrinks
+                    // the letter pad sets the keyboard's height (strip + keys); the number pad and symbols grow to fill that frame
                     val letters = svc.mode == Mode.LETTERS
-                    val minH = with(LocalDensity.current) { (svc.keysHeightPx.toDp() + StripH).takeIf { svc.keysHeightPx > 0 && !letters } ?: 0.dp }
+                    val extraStrip = if (!letters && !hasAutofillBar) StripH else 0.dp
+                    val minH = with(LocalDensity.current) { (svc.keysHeightPx.toDp() + extraStrip).takeIf { svc.keysHeightPx > 0 && !letters } ?: 0.dp }
                     Box(
                         Modifier.fillMaxWidth().heightIn(min = minH).then(if (letters) Modifier.onSizeChanged { svc.keysHeightPx = it.height } else Modifier),
                         contentAlignment = Alignment.Center
-                    ) { Keys(svc, c) }
+                    ) { Keys(svc, c, hasAutofillBar) }
                 }
-                Panel.CLIP -> { ClipPanel(svc, c); if (svc.searching) Keys(svc, c) }
-                Panel.SNIPPETS -> { SnippetPanel(svc, c); if (svc.searching) Keys(svc, c) }
-                Panel.EMOJI -> { EmojiPanel(svc, c); if (svc.searching) Keys(svc, c) }
+                Panel.CLIP -> { ClipPanel(svc, c); if (svc.searching) Keys(svc, c, false) }
+                Panel.SNIPPETS -> { SnippetPanel(svc, c); if (svc.searching) Keys(svc, c, false) }
+                Panel.FURNISH -> FurnishPanel(svc, c)
+                Panel.EMOJI -> { EmojiPanel(svc, c); if (svc.searching) Keys(svc, c, false) }
                 Panel.CURSOR -> CursorPanel(svc, c)
                 Panel.CONVERT -> ConvertPanel(svc, c)
                 Panel.QUICK -> QuickPanel(svc, c)
@@ -246,11 +255,11 @@ private fun KeyboardContent(svc: EveryDayKeysService) {
 }
 
 @Composable
-private fun Keys(svc: EveryDayKeysService, c: KbColors) {
+private fun Keys(svc: EveryDayKeysService, c: KbColors, hasAutofillBar: Boolean = false) {
     when (svc.mode) {
         Mode.LETTERS -> LettersView(svc, c)
-        Mode.NUMPAD -> NumpadView(svc, c)
-        Mode.SYM1, Mode.SYM2, Mode.SYM3, Mode.SYM4 -> SymbolsView(svc, c)
+        Mode.NUMPAD -> NumpadView(svc, c, hasAutofillBar)
+        Mode.SYM1, Mode.SYM2, Mode.SYM3, Mode.SYM4 -> SymbolsView(svc, c, hasAutofillBar)
     }
 }
 
@@ -304,14 +313,26 @@ fun Key(
         pressed -> fg.copy(alpha = StateLayer.Pressed).compositeOver(base)
         else -> base
     }
-    // elevated key style: Material 3 level-1 elevation + subtle tonal rim
+    // elevated key style: Material 3 level-1 elevation + subtle bottom tactile bevel & crisp rim
+    val hasPhotoBg = c.bg == Color.Transparent
+    val rimColor = c.scrim.copy(alpha = if (hasPhotoBg) 0.22f else 0.09f)
     var m = modifier
         .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
-        .then(if (style == "raised") Modifier.shadow(1.5.dp, shape) else Modifier)
+        .then(if (style == "raised") Modifier.shadow(2.dp, shape) else Modifier)
         .clip(shape)
         .background(fill)
+        .then(
+            if (!outline && !pressed) Modifier.drawBehind {
+                val h = 1.6.dp.toPx()
+                drawRect(rimColor, topLeft = Offset(0f, size.height - h), size = Size(size.width, h))
+            } else Modifier
+        )
     if (outline) m = m.border(1.5.dp, if (tone == 2 || active) c.accent else c.outline, shape)
-    else if (c.bg != Color.Transparent) m = m.border(0.5.dp, c.outlineVariant.copy(alpha = 0.25f), shape)
+    else m = m.border(
+        0.6.dp,
+        if (hasPhotoBg) c.outlineVariant.copy(alpha = 0.55f) else c.outlineVariant.copy(alpha = 0.28f),
+        shape
+    )
     m = m
         .semantics { contentDescription = desc; role = Role.Button; onClick(label = desc) { tap(); true } }
         .pointerInput(Unit) {
@@ -345,8 +366,13 @@ fun Key(
         }
     Box(m, contentAlignment = Alignment.Center) {
         if (icon != null) Icon(painterResource(icon), null, tint = fg, modifier = Modifier.size(22.dp))
-        else if (label != null) Text(label, color = fg, style = MaterialTheme.typography.titleLarge, maxLines = 1,
-            modifier = if (hint != null) Modifier.padding(top = 8.dp) else Modifier)
+        else if (label != null) Text(
+            label,
+            color = fg,
+            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Medium),
+            maxLines = 1,
+            modifier = if (hint != null) Modifier.padding(top = 8.dp) else Modifier
+        )
         if (hint != null && label != null) Text(
             hint,
             color = c.accent,
@@ -399,7 +425,14 @@ private fun SpaceKey(svc: EveryDayKeysService, c: KbColors, modifier: Modifier) 
             .graphicsLayer { scaleX = scale; scaleY = scale }
             .clip(shape)
             .background(if (outline) Color.Transparent else c.key)
-            .then(if (outline) Modifier.border(1.5.dp, c.outline, shape) else Modifier.border(0.5.dp, c.outlineVariant.copy(alpha = 0.25f), shape))
+            .then(
+                if (outline) Modifier.border(1.5.dp, c.outline, shape)
+                else Modifier.border(
+                    0.6.dp,
+                    if (c.bg == Color.Transparent) c.outlineVariant.copy(alpha = 0.55f) else c.outlineVariant.copy(alpha = 0.28f),
+                    shape
+                )
+            )
             .semantics { contentDescription = "Space, $langLabel. Swipe left or right to move the cursor."; role = Role.Button; onClick { svc.onChar(" "); true } }
             .pointerInput(Unit) {
                 detectTapGestures(
@@ -425,8 +458,8 @@ private fun SpaceKey(svc: EveryDayKeysService, c: KbColors, modifier: Modifier) 
     ) {
         Text(
             langLabel,
-            color = c.sub.copy(alpha = 0.88f),
-            style = MaterialTheme.typography.labelMedium,
+            color = c.sub.copy(alpha = 0.92f),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -519,7 +552,7 @@ private fun LettersView(svc: EveryDayKeysService, c: KbColors) {
 }
 
 @Composable
-private fun NumpadView(svc: EveryDayKeysService, c: KbColors) {
+private fun NumpadView(svc: EveryDayKeysService, c: KbColors, hasAutofillBar: Boolean = false) {
     val p = svc.prefs
     val kind = p.str("numpadLayout").let {
         if (it == "auto" || it.isEmpty()) when (layoutStyle(p)) { "raised" -> "top"; "flat" -> "left"; "pro" -> "circles"; else -> "classic" } else it
@@ -527,7 +560,7 @@ private fun NumpadView(svc: EveryDayKeysService, c: KbColors) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // the number pad fills the whole keyboard: the full width, and the height of the letter keys plus the strip the other screens give up
         val g0 = kbGrid(maxWidth, p)
-        val grid = Grid(g0.unit, g0.uh, g0.rows, extraHeight = StripH, fullWidth = maxWidth)
+        val grid = Grid(g0.unit, g0.uh, g0.rows, extraHeight = if (hasAutofillBar) 0.dp else StripH, fullWidth = maxWidth)
         if (kind == "top" || kind == "left" || kind == "circles") NumpadVariant(svc, c, kind, grid) else NumpadClassic(svc, c, grid)
     }
 }
@@ -672,7 +705,7 @@ private fun NumpadClassic(svc: EveryDayKeysService, c: KbColors, grid: Grid) {
 }
 
 @Composable
-private fun SymbolsView(svc: EveryDayKeysService, c: KbColors) {
+private fun SymbolsView(svc: EveryDayKeysService, c: KbColors, hasAutofillBar: Boolean = false) {
     val symModes = listOf(Mode.SYM1, Mode.SYM2, Mode.SYM3, Mode.SYM4)
     val page = symModes.indexOf(svc.mode).coerceAtLeast(0)
     // with the number row on, symbols get the same digit row as the letters, so they are five rows tall like the letters
@@ -681,7 +714,7 @@ private fun SymbolsView(svc: EveryDayKeysService, c: KbColors) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         // symbols fill the whole keyboard: the full width, and the height of the letter keys plus the strip the other screens give up
         val g0 = kbGrid(maxWidth, svc.prefs)
-        val total = g0.height + StripH
+        val total = if (hasAutofillBar) g0.height else g0.height + StripH
         val full = Arrangement.spacedBy(KeyGap)
         Column(Modifier.fillMaxWidth().height(total), verticalArrangement = full) {
             if (numRow) Row(Modifier.fillMaxWidth().weight(1f), horizontalArrangement = full) {
@@ -713,6 +746,7 @@ private class Tool(val icon: Int, val desc: String, val run: (EveryDayKeysServic
 private fun tool(id: String): Tool? = when (id) {
     "clip" -> Tool(R.drawable.ic_clipboard, "Clipboard") { it.togglePanel(Panel.CLIP) }
     "snip" -> Tool(R.drawable.ic_snippet, "Text snippets") { it.togglePanel(Panel.SNIPPETS) }
+    "furnish" -> Tool(R.drawable.ic_sparkle, "DeepSeek AI Furnish") { it.togglePanel(Panel.FURNISH) }
     "voice" -> Tool(R.drawable.ic_mic, "Voice typing") { it.startVoice() }
     "translate" -> Tool(R.drawable.ic_translate, "Translate selected or typed text") { it.translate() }
     "undo" -> Tool(R.drawable.ic_undo, "Undo") { it.undo() }
@@ -744,7 +778,7 @@ private fun ToolboxToggle(svc: EveryDayKeysService, c: KbColors, open: Boolean) 
     // while a panel is open this button is also the way back to the keys
     val inPanel = svc.panel != Panel.NONE
     ToolTile(R.drawable.ic_toolbox, if (inPanel) "Back to keyboard" else if (open) "Collapse toolbar" else "Open toolbar", c, open, Modifier.size(48.dp)) {
-        svc.feedback(); if (inPanel) svc.closePanel() else svc.toolsOpen = !open
+        svc.feedback(isToolOrSuggestion = true); if (inPanel) svc.closePanel() else svc.toolsOpen = !open
     }
 }
 
@@ -755,10 +789,11 @@ private fun RowScope.ToolIcons(svc: EveryDayKeysService, c: KbColors) {
     Surface(
         Modifier.weight(1f).height(40.dp).padding(start = 4.dp, end = 2.dp),
         shape = CircleShape,
-        color = c.panel.copy(alpha = 0.65f)
+        color = c.panel.copy(alpha = if (c.bg == Color.Transparent) 0.84f else 0.72f),
+        border = BorderStroke(0.5.dp, c.outlineVariant.copy(alpha = 0.45f))
     ) {
         Row(Modifier.fillMaxSize(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-            ids.forEach { id -> tool(id)?.let { t -> ToolTile(t.icon, t.desc, c, false, Modifier.weight(1f)) { svc.feedback(); t.run(svc) } } }
+            ids.forEach { id -> tool(id)?.let { t -> ToolTile(t.icon, t.desc, c, false, Modifier.weight(1f)) { svc.feedback(isToolOrSuggestion = true); t.run(svc) } } }
         }
     }
 }
@@ -778,17 +813,22 @@ private fun Strip(svc: EveryDayKeysService, c: KbColors) {
     val tr = svc.trans
     if (tr != null) { TranslationBar(svc, c, tr); return }
     val alts = svc.alts
-    val items = alts ?: svc.suggestions
-    val pending = if (alts == null && svc.showClipChip) svc.pendingClip else null
+    val inline = if (alts == null && svc.inlineSuggestions.isNotEmpty()) svc.inlineSuggestions else emptyList()
+    val items = if (inline.isNotEmpty()) emptyList() else (alts ?: svc.suggestions)
+    val pending = if (alts == null && inline.isEmpty() && svc.showClipChip) svc.pendingClip else null
     val hasToolbar = svc.prefs.bool("showToolbar")
-    val noWords = items.isEmpty() && pending == null
+    val noWords = items.isEmpty() && pending == null && inline.isEmpty()
     val showTools = hasToolbar && alts == null && (svc.toolsOpen || noWords || svc.hasSelection)
     if (!hasToolbar && noWords) { Spacer(Modifier.fillMaxWidth().height(StripH)); return }
     Row(Modifier.fillMaxWidth().height(StripH).animateContentSize(ExpressiveMotion.spatialFast()), verticalAlignment = Alignment.CenterVertically) {
         if (hasToolbar) ToolboxToggle(svc, c, open = showTools)
         if (showTools) { ToolIcons(svc, c); return@Row }
+        if (inline.isNotEmpty() && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            InlineAutofillRow(inline, Modifier.weight(1f).fillMaxHeight())
+            return@Row
+        }
         if (pending != null) ClipChip(svc, c, pending, items.isEmpty())
-        Row(
+        if (items.isNotEmpty()) Row(
             Modifier.weight(1f).fillMaxHeight().padding(horizontal = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
             verticalAlignment = Alignment.CenterVertically
@@ -796,7 +836,10 @@ private fun Strip(svc: EveryDayKeysService, c: KbColors) {
             items.forEachIndexed { i, s ->
                 val isPrimary = alts == null && i == 0 && s.isNotBlank()
                 Surface(
-                    onClick = { if (alts != null) svc.onAlt(s) else svc.applySuggestion(s) },
+                    onClick = {
+                        svc.feedback(isToolOrSuggestion = true)
+                        if (alts != null) svc.onAlt(s) else svc.applySuggestion(s)
+                    },
                     modifier = Modifier.weight(1f).fillMaxHeight().padding(vertical = 4.dp),
                     shape = CircleShape,
                     color = if (isPrimary) c.accentContainer.copy(alpha = 0.78f) else c.panel.copy(alpha = 0.72f),
@@ -819,6 +862,33 @@ private fun Strip(svc: EveryDayKeysService, c: KbColors) {
             }
         }
         if (alts != null) IconTap(R.drawable.ic_close, "Close alternates", c) { svc.alts = null }
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.R)
+@Composable
+private fun InlineAutofillRow(items: List<View>, modifier: Modifier = Modifier) {
+    Row(
+        modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 2.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        items.forEach { view ->
+            key(view) {
+                AndroidView(
+                    factory = {
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        view
+                    },
+                    update = { v ->
+                        (v as? android.widget.inline.InlineContentView)?.setZOrderedOnTop(true)
+                    },
+                    onRelease = { v ->
+                        (v.parent as? ViewGroup)?.removeView(v)
+                    }
+                )
+            }
+        }
     }
 }
 

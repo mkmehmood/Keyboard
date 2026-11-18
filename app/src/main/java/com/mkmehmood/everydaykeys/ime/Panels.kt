@@ -259,7 +259,7 @@ internal fun RowScope.ClipChip(svc: EveryDayKeysService, c: KbColors, item: Clip
     val text = item.preview.replace(Regex("\\s+"), " ").trim()
     Surface(
         onClick = { svc.feedback(); svc.pasteClips(listOf(item)) },
-        modifier = Modifier.weight(if (wide) 1f else 1.15f).padding(horizontal = 3.dp).height(38.dp).semantics { contentDescription = "Paste last copied" },
+        modifier = Modifier.weight(if (wide) 1f else 0.65f).padding(horizontal = 3.dp).height(38.dp).semantics { contentDescription = "Paste last copied" },
         shape = CircleShape, color = c.panel,
         tonalElevation = 2.dp,
         border = BorderStroke(0.5.dp, c.outlineVariant.copy(alpha = 0.55f))
@@ -356,7 +356,7 @@ private fun ClipPanelBody(svc: EveryDayKeysService, c: KbColors) {
         } else PanelHeader(c, "Clipboard", "Back to keyboard", { svc.closePanel() }) {
             IconTap(R.drawable.ic_search, "Search clipboard", c, c.text) { svc.searching = true }
             if (confirmClear) Button(
-                onClick = { scope.launch { svc.clips.clearUnpinned() }; confirmClear = false },
+                onClick = { scope.launch { svc.clips.clearUnpinned(); svc.onClipsCleared(unpinnedOnly = true) }; confirmClear = false },
                 modifier = Modifier.padding(end = 4.dp).height(32.dp).semantics { contentDescription = "Confirm: clear all unpinned items" },
                 contentPadding = PaddingValues(horizontal = 12.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = c.accent, contentColor = c.onAccent)
@@ -384,7 +384,7 @@ private fun ClipPanelBody(svc: EveryDayKeysService, c: KbColors) {
                         },
                         onLong = toggle,
                         onPin = { scope.launch { svc.clips.setPinned(clip, !clip.pinned) } },
-                        onDelete = { scope.launch { svc.clips.delete(clip) } },
+                        onDelete = { selected = selected - clip.id; scope.launch { svc.clips.delete(clip); svc.onClipDeleted(clip.id) } },
                         onSelect = toggle
                     )
                 }
@@ -459,7 +459,7 @@ private fun ColumnScope.ClipPreview(svc: EveryDayKeysService, c: KbColors, clip:
         IconTap(R.drawable.ic_pin, if (clip.pinned) "Unpin" else "Pin", c, if (clip.pinned) c.accent else c.sub, Modifier.size(40.dp)) {
             scope.launch { svc.clips.setPinned(clip, !clip.pinned) }; onBack()
         }
-        IconTap(R.drawable.ic_trash, "Delete", c, c.sub, Modifier.size(40.dp)) { scope.launch { svc.clips.delete(clip) }; onBack() }
+        IconTap(R.drawable.ic_trash, "Delete", c, c.sub, Modifier.size(40.dp)) { scope.launch { svc.clips.delete(clip); svc.onClipDeleted(clip.id) }; onBack() }
         PanelButton(svc, c, "Paste", R.drawable.ic_clipboard, true, Modifier.width(104.dp)) { onPaste() }
     }
 }
@@ -532,7 +532,7 @@ internal fun EmojiPanel(svc: EveryDayKeysService, c: KbColors) {
             else LazyVerticalGrid(GridCells.Fixed(8), Modifier.fillMaxSize(), state = gridState) {
                 items(items) { e ->
                     Surface(
-                        onClick = { svc.commitEmoji(e) }, color = Color.Transparent,
+                        onClick = { svc.feedback(isToolOrSuggestion = true); svc.commitEmoji(e) }, color = Color.Transparent,
                         modifier = Modifier.height(46.dp).semantics { contentDescription = "Insert emoji $e" }
                     ) { Box(contentAlignment = Alignment.Center) { Text(e, style = MaterialTheme.typography.headlineSmall) } }
                 }
@@ -700,7 +700,7 @@ private fun QuickTile(svc: EveryDayKeysService, c: KbColors, icon: Int, title: S
     val enabled = svc.prefs.str(key) != off
     QuickBox(
         c, icon, title, if (enabled) onLabel else "Off", enabled, modifier,
-        onToggle = { v -> svc.feedback(); svc.setPref(key, if (v) on else off) }
+        onToggle = { v -> svc.feedback(isToolOrSuggestion = true); svc.setPref(key, if (v) on else off) }
     )
 }
 
@@ -710,7 +710,7 @@ private fun QuickCycle(svc: EveryDayKeysService, c: KbColors, icon: Int, title: 
     val i = options.indexOfFirst { it.first == svc.prefs.str(key) }.coerceAtLeast(0)
     QuickBox(
         c, icon, title, options[i].second, i != 0, modifier, clickLabel = "Change $title, now ${options[i].second}"
-    ) { svc.feedback(); svc.setPref(key, options[(i + 1) % options.size].first) }
+    ) { svc.feedback(isToolOrSuggestion = true); svc.setPref(key, options[(i + 1) % options.size].first) }
 }
 
 @Composable
@@ -726,7 +726,7 @@ internal fun QuickPanel(svc: EveryDayKeysService, c: KbColors) {
             IconTap(R.drawable.ic_settings, "All settings", c, c.sub) { svc.openSettings() }
         }
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            QuickLabel(c, "Typing")
+            QuickLabel(c, "Typing & AI")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = side) {
                 QuickTile(svc, c, R.drawable.ic_text, "Suggestions", "suggestions", Modifier.weight(1f))
                 QuickTile(svc, c, R.drawable.ic_check, "Autocorrect", "autocorrect", Modifier.weight(1f), on = "mild", off = "off", onLabel = "Mild")
@@ -735,10 +735,20 @@ internal fun QuickPanel(svc: EveryDayKeysService, c: KbColors) {
                 QuickTile(svc, c, R.drawable.ic_up, "Auto-capitalize", "autoCap", Modifier.weight(1f))
                 QuickTile(svc, c, R.drawable.ic_clipboard, "Clipboard", "clipEnabled", Modifier.weight(1f))
             }
-            QuickLabel(c, "Feedback")
             Row(Modifier.fillMaxWidth(), horizontalArrangement = side) {
-                QuickTile(svc, c, R.drawable.ic_vibration, "Vibration", "vibrate", Modifier.weight(1f))
+                QuickBox(c, R.drawable.ic_sparkle, "DeepSeek AI Furnish", "Polish text & prompts", false, Modifier.weight(1f), clickLabel = "Open DeepSeek AI Furnish") {
+                    svc.feedback(isToolOrSuggestion = true)
+                    svc.openFurnishPanel()
+                }
+            }
+            QuickLabel(c, "Haptics & Sound")
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = side) {
+                QuickTile(svc, c, R.drawable.ic_vibration, "Haptic feedback", "vibrate", Modifier.weight(1f))
+                QuickCycle(svc, c, R.drawable.ic_vibrate, "Haptic style", "vibMode", listOf("system" to "System tick", "custom" to "Custom ms"), Modifier.weight(1f))
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = side) {
                 QuickTile(svc, c, R.drawable.ic_sound, "Key sound", "sound", Modifier.weight(1f))
+                QuickTile(svc, c, R.drawable.ic_info, "Key popup", "keyPreview", Modifier.weight(1f))
             }
             QuickLabel(c, "Look and size")
             QuickThemeSelector(svc, c)
@@ -747,7 +757,7 @@ internal fun QuickPanel(svc: EveryDayKeysService, c: KbColors) {
                 QuickTile(svc, c, R.drawable.ic_numpad, "Number row", "numberRow", Modifier.weight(1f))
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = side) {
-                QuickBox(c, R.drawable.ic_tune, "Resize keyboard", "Drag edges", false, Modifier.weight(1f), clickLabel = "Resize the keyboard") { svc.feedback(); svc.closePanel(); svc.setPref("resizeMode", "true") }
+                QuickBox(c, R.drawable.ic_tune, "Resize keyboard", "Drag edges", false, Modifier.weight(1f), clickLabel = "Resize the keyboard") { svc.feedback(isToolOrSuggestion = true); svc.closePanel(); svc.setPref("resizeMode", "true") }
             }
         }
     }

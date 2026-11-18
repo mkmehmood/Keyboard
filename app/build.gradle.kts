@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -14,6 +16,14 @@ android {
         targetSdk = 34
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
         versionName = System.getenv("APP_VERSION") ?: "1.0.0"
+
+        val envFile = rootProject.file(".env")
+        val envProps = Properties()
+        if (envFile.exists()) envFile.inputStream().use { envProps.load(it) }
+        val deepseekKey = (envProps.getProperty("DEEPSEEK_API_KEY")
+            ?: System.getenv("DEEPSEEK_API_KEY")
+            ?: "").replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "DEEPSEEK_API_KEY", "\"$deepseekKey\"")
     }
 
     signingConfigs {
@@ -51,6 +61,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures {
         compose = true
+        buildConfig = true
     }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
@@ -76,5 +87,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
     implementation("androidx.fragment:fragment:1.8.2")
     implementation("androidx.biometric:biometric:1.1.0")
+    implementation("androidx.autofill:autofill:1.1.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

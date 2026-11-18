@@ -89,6 +89,7 @@ import androidx.navigation.compose.rememberNavController
 import com.mkmehmood.everydaykeys.R
 import com.mkmehmood.everydaykeys.data.*
 import com.mkmehmood.everydaykeys.design.*
+import com.mkmehmood.everydaykeys.ime.EveryDayKeysService
 import com.mkmehmood.everydaykeys.ime.effStyle
 import com.mkmehmood.everydaykeys.ime.keyShape
 import kotlinx.coroutines.CancellationException
@@ -101,7 +102,8 @@ class SettingsActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: android.os.Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        setContent { AppTheme { AppNav() } }
+        val initialSection = intent?.getStringExtra("section")?.takeIf { id -> Defs.sections.any { it.id == id } }
+        setContent { AppTheme { AppNav(initialSection) } }
         // make the real icon match the saved setting (it can drift after a restore or an interrupted change)
         val app = applicationContext
         MainScope().launch { Launcher.sync(app, SettingsRepo.flow(app).first().bool("hideLauncher")) }
@@ -146,12 +148,17 @@ fun AppTheme(content: @Composable () -> Unit) = AppColors {
 }
 
 @Composable
-fun AppNav() {
+fun AppNav(initialSection: String? = null) {
     val nav = rememberNavController()
     val ease = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     val backEntry by nav.currentBackStackEntryAsState()
     val currentRoute = backEntry?.destination?.route ?: "home"
     val canPop = currentRoute != "home"
+    LaunchedEffect(initialSection) {
+        if (!initialSection.isNullOrBlank()) {
+            nav.navigate("s/$initialSection") { launchSingleTop = true }
+        }
+    }
 
     var backProgress by remember { mutableFloatStateOf(0f) }
     var backEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
@@ -222,7 +229,7 @@ fun AppNav() {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         when {
-            maxWidth >= 840.dp -> AdaptiveSettingsWorkspace(nav)
+            maxWidth >= 840.dp -> AdaptiveSettingsWorkspace(nav, initialSection)
             maxWidth >= 600.dp -> {
                 Row(Modifier.fillMaxSize()) {
                     ExpressiveNavigationRail(
@@ -258,8 +265,9 @@ private fun ExpressiveNavigationRail(activeId: String, onSelect: (String) -> Uni
             Triple("home", "Overview", R.drawable.ic_keyboard),
             Triple("appearance", "Theme", R.drawable.ic_sun),
             Triple("smart", "Typing", R.drawable.ic_sparkle),
+            Triple("furnish", "DeepSeek", R.drawable.ic_chat),
             Triple("snippets", "Snippets", R.drawable.ic_snippet),
-            Triple("privacy", "Privacy", R.drawable.ic_lock)
+            Triple("about", "Developer", R.drawable.ic_info)
         )
     }
     NavigationRail(
@@ -288,9 +296,9 @@ private fun ExpressiveNavigationRail(activeId: String, onSelect: (String) -> Uni
 }
 
 @Composable
-private fun AdaptiveSettingsWorkspace(nav: NavController) {
+private fun AdaptiveSettingsWorkspace(nav: NavController, initialSection: String? = null) {
     val cs = MaterialTheme.colorScheme
-    var selectedSectionId by remember { mutableStateOf("lang") }
+    var selectedSectionId by remember(initialSection) { mutableStateOf(initialSection ?: "lang") }
     var detailSubRoute by remember { mutableStateOf<String?>(null) }
 
     var backProgress by remember { mutableFloatStateOf(0f) }
@@ -406,10 +414,10 @@ private fun commitSetting(ctx: Context, scope: CoroutineScope, k: String, v: Str
 }
 
 private val sectionGroups: List<Pair<String, List<String>>> = listOf(
-    "Input & Typing" to listOf("lang", "numpad", "smart", "translate"),
+    "Input & AI" to listOf("lang", "numpad", "smart", "furnish", "translate"),
     "Clipboard & Snippets" to listOf("clip", "snippets"),
     "Design & Feedback" to listOf("appearance", "keystyle", "keys", "toolbar"),
-    "Privacy & Backup" to listOf("privacy", "backup", "about")
+    "Privacy, Backup & Developer" to listOf("privacy", "backup", "about")
 )
 
 // ---------------------------------------------------------------- home
@@ -442,7 +450,7 @@ fun HomeScreen(
         Spacer(Modifier.height(16.dp))
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             if (q.isBlank()) {
-                item { StatusCard(ctx, status.first, status.second) }
+                item { StatusCard(ctx, status.first, status.second, prefs) }
                 sectionGroups.forEach { (groupTitle, ids) ->
                     val itemsInGroup = ids.mapNotNull { sectionsById[it] }
                     if (itemsInGroup.isNotEmpty()) {
@@ -524,9 +532,9 @@ fun HomeScreen(
     }
 }
 
-/** Expressive Material 3 hero setup status card with scalloped rotating emblem and stop-dot progress bar. */
+/** Expressive Material 3 hero setup status card with scalloped rotating emblem, live badges, and progress bar. */
 @Composable
-private fun StatusCard(ctx: Context, enabled: Boolean, selected: Boolean) {
+private fun StatusCard(ctx: Context, enabled: Boolean, selected: Boolean, prefs: Prefs) {
     val ok = enabled && selected
     val cs = MaterialTheme.colorScheme
     val c1 = if (ok) cs.primaryContainer else cs.secondaryContainer
@@ -540,6 +548,9 @@ private fun StatusCard(ctx: Context, enabled: Boolean, selected: Boolean) {
         animationSpec = infiniteRepeatable(tween(24000, easing = LinearEasing), RepeatMode.Restart),
         label = "emblemAngle"
     )
+    val langCount = prefs.str("languages").split(",").count { it.isNotBlank() }.coerceAtLeast(1)
+    val vibLabel = if (prefs.bool("vibrate")) "Haptics On" else "Haptics Off"
+    val aiLabel = if (DeepSeekFurnisher.hasConfiguredKey(prefs.str("deepseekApiKey"))) "DeepSeek Ready" else "On-device"
 
     Surface(
         Modifier.fillMaxWidth().animateContentSize(ExpressiveMotion.spatialDefault()),
@@ -593,7 +604,7 @@ private fun StatusCard(ctx: Context, enabled: Boolean, selected: Boolean) {
                                 contentColor = fg
                             ) {
                                 Text(
-                                    "On-device",
+                                    aiLabel,
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
@@ -605,7 +616,7 @@ private fun StatusCard(ctx: Context, enabled: Boolean, selected: Boolean) {
                             color = fg
                         )
                         Text(
-                            if (ok) "Enabled and selected as your default keyboard" else if (!enabled) "Turn it on in Android keyboard settings" else "Choose it from your input method picker",
+                            if (ok) "$langCount language${if (langCount > 1) "s" else ""} · $vibLabel" else if (!enabled) "Turn it on in Android keyboard settings" else "Choose it from your input method picker",
                             style = MaterialTheme.typography.bodyMedium,
                             color = fg.copy(alpha = 0.85f)
                         )
@@ -785,7 +796,10 @@ private fun LiveKeyboardPreview(prefs: Prefs) {
 
 // ---------------------------------------------------------------- rows
 
-private val InlineSegmentedKeys = setOf("theme", "keyStyle", "autocorrect", "pasteSpeed", "oneHanded", "suggestCount")
+private val InlineSegmentedKeys = setOf(
+    "theme", "keyStyle", "autocorrect", "pasteSpeed", "oneHanded", "suggestCount",
+    "vibMode", "deepseekModel", "deepseekDefaultMode"
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -798,6 +812,7 @@ private fun ItemRow(item: Item, prefs: Prefs, set: (String, String) -> Unit, ctx
             ListRow(
                 item.title,
                 Modifier.toggleable(on, role = Role.Switch) { set(item.key, it.toString()) }.testTag("toggle_${item.key}"),
+                sub = item.sub,
                 trailing = { DsSwitch(pal, on) }
             )
         }
@@ -806,8 +821,11 @@ private fun ItemRow(item: Item, prefs: Prefs, set: (String, String) -> Unit, ctx
             when {
                 item.key == "accent" -> AccentSwatchPicker(item.title, item.options, current) { set(item.key, it) }
                 item.key in InlineSegmentedKeys && item.options.size <= 4 -> {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(item.title, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(item.title, style = MaterialTheme.typography.bodyLarge, color = cs.onSurface)
+                            item.sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
+                        }
                         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
                             item.options.forEachIndexed { idx, (value, label) ->
                                 val shortLabel = label.replace("Follow system", "Auto")
@@ -887,14 +905,18 @@ private fun ItemRow(item: Item, prefs: Prefs, set: (String, String) -> Unit, ctx
         }
         is Input -> {
             var v by remember(prefs.str(item.key)) { mutableStateOf(prefs.str(item.key)) }
-            OutlinedTextField(
-                v, { v = it; set(item.key, it.trim()) },
-                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp).testTag("input_${item.key}"),
-                singleLine = true,
-                shape = Dim.Field,
-                label = { Text(item.title) },
-                visualTransformation = if (item.secret) PasswordVisualTransformation() else VisualTransformation.None
-            )
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedTextField(
+                    v, { v = it; set(item.key, it.trim()) },
+                    Modifier.fillMaxWidth().testTag("input_${item.key}"),
+                    singleLine = true,
+                    shape = Dim.Field,
+                    label = { Text(item.title) },
+                    placeholder = if (item.hint.isNotBlank()) ({ Text(item.hint) }) else null,
+                    visualTransformation = if (item.secret) PasswordVisualTransformation() else VisualTransformation.None
+                )
+                item.sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp)) }
+            }
         }
         is Slide -> {
             var v by remember(prefs.int(item.key)) { mutableStateOf(prefs.int(item.key).toFloat()) }
@@ -905,7 +927,10 @@ private fun ItemRow(item: Item, prefs: Prefs, set: (String, String) -> Unit, ctx
             }
             Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+                    Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(item.title, style = MaterialTheme.typography.bodyLarge)
+                        item.sub?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant) }
+                    }
                     Surface(shape = CircleShape, color = cs.primaryContainer, contentColor = cs.onPrimaryContainer) {
                         Text(
                             "${v.toInt()}$unit",
@@ -924,7 +949,8 @@ private fun ItemRow(item: Item, prefs: Prefs, set: (String, String) -> Unit, ctx
             val desc = if (item.id == "version")
                 runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty()
             else item.desc
-            val note = item.id == "version" || item.id == "privacyNote" || item.id == "localNote" || item.id == "translateNote" || item.id == "layoutNote"
+            val note = item.id == "version" || item.id == "privacyNote" || item.id == "localNote" ||
+                item.id == "translateNote" || item.id == "layoutNote" || item.id == "furnishNote"
             when {
                 item.id == "version" -> ListRow(
                     item.title,
@@ -1130,15 +1156,36 @@ fun SectionScreen(
             "snippets" -> openRoute("snippets")
             "dictionary" -> openRoute("dictionary")
             "clearClips" -> confirm = Confirm("Clear all unpinned clipboard history?") {
-                scope.launch { ClipRepo(ctx).clearUnpinned(); usage = ClipRepo(ctx).usageBytes() }
+                scope.launch {
+                    ClipRepo(ctx).clearUnpinned()
+                    EveryDayKeysService.instance?.onClipsCleared(unpinnedOnly = true)
+                    usage = ClipRepo(ctx).usageBytes()
+                }
             }
             "resetDict" -> confirm = Confirm("Remove your personal words and learned word pairs?") {
-                scope.launch { AppDb.get(ctx).words().clear(); Bigrams.clear(ctx); toast("Dictionary reset") }
+                scope.launch {
+                    val dao = AppDb.get(ctx).words()
+                    dao.personalList().forEach { Suggest.forget(it.word) }
+                    dao.clear()
+                    Bigrams.clear(ctx)
+                    EveryDayKeysService.instance?.refreshSuggestions()
+                    toast("Dictionary reset")
+                }
             }
             "wipeAll" -> confirm = Confirm("Delete clipboard, snippets, dictionary and settings? This cannot be undone.") {
                 scope.launch {
-                    KbBackground.delete(ctx); ClipRepo(ctx).clearAll(); AppDb.get(ctx).snippets().clear(); AppDb.get(ctx).words().clear(); Bigrams.clear(ctx)
-                    ctx.store.edit { it.clear() }; Launcher.request(ctx, false); toast("All data deleted")
+                    val db = AppDb.get(ctx)
+                    KbBackground.delete(ctx)
+                    ClipRepo(ctx).clearAll()
+                    EveryDayKeysService.instance?.onClipsCleared(unpinnedOnly = false)
+                    db.snippets().clear()
+                    db.words().personalList().forEach { Suggest.forget(it.word) }
+                    db.words().clear()
+                    Bigrams.clear(ctx)
+                    ctx.store.edit { it.clear() }
+                    Launcher.request(ctx, false)
+                    EveryDayKeysService.instance?.refreshSuggestions()
+                    toast("All data deleted")
                 }
             }
             "export" -> exportL.launch("everyday-keys-backup.json")
@@ -1148,10 +1195,35 @@ fun SectionScreen(
     }
 
     SettingsScaffold(s.title, onBack = { nav.popBackStack() }, showBack = showBack, showPreviewBar = showPreviewBar) {
+        val cs = MaterialTheme.colorScheme
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-            Text(s.desc, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(start = 4.dp, bottom = 14.dp))
+            Surface(
+                Modifier.fillMaxWidth().padding(bottom = 14.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = cs.surfaceContainerLow,
+                border = BorderStroke(0.5.dp, cs.outlineVariant.copy(alpha = 0.45f))
+            ) {
+                Row(Modifier.padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Tile(s.icon, 40.dp, filled = true)
+                    Text(
+                        s.desc,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 14.dp)
+                    )
+                }
+            }
             AnimatedVisibility(visible = id == "appearance" || id == "keystyle") {
                 LiveKeyboardPreview(prefs)
+            }
+            AnimatedVisibility(visible = id == "keys") {
+                HapticTestCard(prefs, ctx)
+            }
+            AnimatedVisibility(visible = id == "furnish") {
+                DeepSeekPlaygroundCard(prefs, ctx)
+            }
+            AnimatedVisibility(visible = id == "about") {
+                DeveloperProfileCard(prefs, { k, v -> commitSetting(ctx, scope, k, v) }, ctx)
             }
             SegmentedColumn {
                 s.items.forEachIndexed { i, item ->
@@ -1167,7 +1239,7 @@ fun SectionScreen(
                 "Reset to defaults", R.drawable.ic_undo,
                 Modifier.fillMaxWidth().padding(vertical = 16.dp).testTag("reset_section_button")
             ) { scope.launch { SettingsRepo.reset(ctx, keys) } }
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(16.dp))
         }
     }
     confirm?.let { c ->

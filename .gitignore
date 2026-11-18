@@ -8,3 +8,4 @@
 *.jks
 *.keystore
 build.log
+.env

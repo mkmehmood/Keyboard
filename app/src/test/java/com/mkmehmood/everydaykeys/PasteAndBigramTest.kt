@@ -2,6 +2,8 @@ package com.mkmehmood.everydaykeys
 
 import android.view.inputmethod.InputConnection
 import com.mkmehmood.everydaykeys.data.BigramModel
+import com.mkmehmood.everydaykeys.data.Clip
+import com.mkmehmood.everydaykeys.data.open
 import com.mkmehmood.everydaykeys.ime.ChunkedPaste
 import com.mkmehmood.everydaykeys.ime.JoinReader
 import kotlinx.coroutines.runBlocking
@@ -78,5 +80,19 @@ class PasteAndBigramTest {
         m.learn("a", "b")
         m.clear()
         assertTrue(m.next("a").isEmpty())
+    }
+
+    @Test fun missingClipFileFallsBackToPreviewWithoutCrashing() {
+        val clip = Clip(
+            preview = "preview text",
+            length = 25000,
+            filePath = "/tmp/nonexistent_everyday_keys_clip_12345.txt"
+        )
+        assertEquals("preview text", clip.open().use { it.readText() })
+    }
+
+    @Test fun chunkedPasteReportsFalseWhenInputConnectionIsNull() {
+        val ok = runBlocking { ChunkedPaste.run(StringReader("hello"), 5, 10, 0L, { null }) { } }
+        assertFalse(ok)
     }
 }

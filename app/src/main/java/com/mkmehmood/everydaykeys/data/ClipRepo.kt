@@ -17,28 +17,39 @@ class ClipRepo(ctx: Context) {
 
     companion object { const val INLINE_MAX = 20_000 }
 
-    fun observe(q: String) = dao.observe(q)
+    fun observe(q: String) = dao.observe(escapeLike(q.trim()))
 
-    suspend fun add(text: String, pinned: Boolean = false) = withContext(Dispatchers.IO) {
-        if (text.isEmpty()) return@withContext
+    private fun escapeLike(q: String): String =
+        q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    suspend fun add(text: String, pinned: Boolean = false): Clip? = withContext(Dispatchers.IO) {
+        if (text.isEmpty()) return@withContext null
         val preview = text.take(200)
+        val now = System.currentTimeMillis()
         if (text.length <= INLINE_MAX) {
             val existing = dao.findInline(text)
             if (existing != null) {
-                dao.update(existing.copy(createdAt = System.currentTimeMillis(), pinned = existing.pinned || pinned))
+                val updated = existing.copy(createdAt = now, pinned = existing.pinned || pinned)
+                dao.update(updated)
+                updated
             } else {
-                dao.insert(Clip(preview = preview, length = text.length, inlineText = text, pinned = pinned))
+                val clip = Clip(preview = preview, length = text.length, inlineText = text, pinned = pinned, createdAt = now)
+                val id = dao.insert(clip)
+                clip.copy(id = id)
             }
         } else {
             val hash = sha256(text)
             val existing = dao.findByHash(hash)
             if (existing != null) {
-                dao.update(existing.copy(createdAt = System.currentTimeMillis(), pinned = existing.pinned || pinned))
-                return@withContext
+                val updated = existing.copy(createdAt = now, pinned = existing.pinned || pinned)
+                dao.update(updated)
+                return@withContext updated
             }
             val f = File(dir, UUID.randomUUID().toString() + ".txt")
             f.writeText(text)
-            dao.insert(Clip(preview = preview, length = text.length, filePath = f.absolutePath, pinned = pinned, hash = hash))
+            val clip = Clip(preview = preview, length = text.length, filePath = f.absolutePath, pinned = pinned, createdAt = now, hash = hash)
+            val id = dao.insert(clip)
+            clip.copy(id = id)
         }
     }
 
@@ -53,7 +64,9 @@ class ClipRepo(ctx: Context) {
         return md.digest().joinToString("") { "%02x".format(it) }
     }
 
-    suspend fun text(c: Clip): String = withContext(Dispatchers.IO) { c.inlineText ?: File(c.filePath!!).readText() }
+    suspend fun text(c: Clip): String = withContext(Dispatchers.IO) {
+        c.inlineText ?: c.filePath?.let { File(it) }?.takeIf { it.exists() }?.readText() ?: c.preview
+    }
 
     suspend fun setPinned(c: Clip, pinned: Boolean) = withContext(Dispatchers.IO) { dao.update(c.copy(pinned = pinned)) }
 
@@ -83,4 +96,8 @@ class ClipRepo(ctx: Context) {
     fun usageBytes(): Long = dir.listFiles()?.sumOf { it.length() } ?: 0L
 }
 
-fun Clip.open(): Reader = if (inlineText != null) StringReader(inlineText) else FileReader(filePath!!)
+fun Clip.open(): Reader {
+    if (inlineText != null) return StringReader(inlineText)
+    val f = filePath?.let { File(it) }
+    return if (f != null && f.exists()) FileReader(f) else StringReader(preview)
+}

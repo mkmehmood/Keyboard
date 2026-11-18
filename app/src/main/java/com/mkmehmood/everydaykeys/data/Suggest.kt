@@ -43,10 +43,11 @@ object Suggest {
         dict.remove(w); used.remove(w); autoLearned.remove(w); cache.clear(); usageDirty = true
     }
 
-    private fun matchCase(src: String, w: String) = when {
-        src.length >= 2 && src.all { !it.isLetter() || it.isUpperCase() } -> w.uppercase()   // typing in capitals
-        src.isNotEmpty() && src[0].isUpperCase() -> w.replaceFirstChar { it.uppercase() }
-        else -> w
+    private fun matchCase(src: String, w: String): String {
+        if (src.length >= 2 && src.all { !it.isLetter() || it.isUpperCase() }) return w.uppercase()
+        if (w.isNotEmpty() && w[0].isUpperCase()) return w
+        if (src.isNotEmpty() && src[0].isUpperCase()) return w.replaceFirstChar { it.uppercase() }
+        return w
     }
 
     fun matchCaseOf(src: String, w: String) = matchCase(src, w)
@@ -70,7 +71,7 @@ object Suggest {
     /** The user reverted an autocorrect: this word is fine, never correct it again and offer it in suggestions. */
     fun keep(word: String) {
         val w = word.lowercase()
-        if (w.length < 3 || w.length > 24 || !w.all { it.isLetter() || it == '\'' }) return
+        if ((w.length < 3 && w !in contractions) || w.length > 24 || !w.all { it.isLetter() || it == '\'' }) return
         used[w] = maxOf(used[w] ?: 0, AUTO_LEARN_AFTER)
         if (!dict.containsKey(w)) { dict[w] = AUTO_LEARN_SCORE; autoLearned.add(w) }
         usageDirty = true
@@ -138,9 +139,32 @@ object Suggest {
         if (p.isEmpty() || n <= 0) return emptyList()
         val out = LinkedHashSet<String>()
         for (w in ctx) { if (out.size >= n) break; if (w.length > p.length && w.startsWith(p)) out.add(w) }
-        for (w in top(p, n)) { if (out.size >= n) break; out.add(w) }
-        if (typo && p.length >= 2 && out.size < n && !dict.containsKey(p)) {
-            for (w in fuzzy(p, n - out.size + 1)) { if (out.size >= n) break; out.add(w) }
+        if (p !in autoLearned) {
+            contractions[p]?.let { if (out.size < n) out.add(it) }
+        }
+        if ('\'' in p) {
+            for (c in contractions.values) {
+                if (out.size >= n) break
+                if (c.lowercase().startsWith(p) && c.lowercase() != p) out.add(c)
+            }
+        }
+        val completions = top(p, n)
+        for (w in completions) { if (out.size >= n) break; out.add(w) }
+        val pScore = dict[p]?.let { score(p, it) } ?: -1
+        val canFuzzy = typo && p.length >= 2 && (pScore < 185_000)
+        if (canFuzzy) {
+            if (out.size < n) {
+                for (w in fuzzy(p, n - out.size + 1)) { if (out.size >= n) break; out.add(w) }
+            } else {
+                val topCompScore = completions.firstOrNull()?.let { c -> dict[c]?.let { score(c, it) } ?: 0 } ?: 0
+                if (topCompScore < 185_000) {
+                    val f = fuzzy(p, 2).firstOrNull { cand -> (dict[cand]?.let { score(cand, it) } ?: 0) >= 195_000 }
+                    if (f != null && f !in out) {
+                        val merged = (listOf(f) + out.toList()).distinct().take(n)
+                        return merged.map { matchCase(prefix, it) }
+                    }
+                }
+            }
         }
         return out.map { matchCase(prefix, it) }
     }
@@ -157,9 +181,29 @@ object Suggest {
         return r
     }
 
+    private fun firstLetterCandidates(w: String, out: MutableList<String>) {
+        if (w.length >= 2) {
+            val dropped = w.substring(1)
+            if (dict.containsKey(dropped)) out.add(dropped)
+            val tail = w.substring(1)
+            for (ch in 'a'..'z') {
+                if (ch == w[0]) continue
+                val sub = ch + tail
+                if (dict.containsKey(sub)) out.add(sub)
+            }
+        }
+        for (ch in 'a'..'z') {
+            val ins = ch + w
+            if (dict.containsKey(ins)) out.add(ins)
+        }
+    }
+
     private fun fuzzy(p: String, k: Int): List<String> {
         val res = ArrayList<Pair<Int, String>>()
         for (v in swaps(p)) dict[v]?.let { res.add(score(v, it) + 500_000 to v) }
+        val firstEdits = ArrayList<String>(8)
+        firstLetterCandidates(p, firstEdits)
+        for (v in firstEdits) dict[v]?.let { res.add(score(v, it) to v) }
         val first = p[0].toString()
         for (e in dict.subMap(first, first + '\uffff').entries) {
             val c = e.key
@@ -193,14 +237,30 @@ object Suggest {
         val w = low
         if (dict.containsKey(w) || !w.all { it in 'a'..'z' || it == '\'' }) return null
         swaps(w).filter { dict.containsKey(it) }.maxByOrNull { score(it, dict.getValue(it)) }?.let { return it }
-        val maxDist = if (level >= 2 && w.length >= 5) 2 else 1
         var best: String? = null; var bestD = Int.MAX_VALUE; var bestScore = -1
+        val firstEdits = ArrayList<String>(8)
+        firstLetterCandidates(w, firstEdits)
+        for (cand in firstEdits) {
+            val base = dict[cand] ?: continue
+            val s = score(cand, base)
+            if (1 < bestD || (1 == bestD && s > bestScore)) { best = cand; bestD = 1; bestScore = s }
+        }
+        val maxDist = if (level >= 2 && w.length >= 5) 2 else 1
         val first = w[0].toString()
         for ((cand, base) in dict.subMap(first, first + '\uffff')) {
             if (kotlin.math.abs(cand.length - w.length) > maxDist) continue
             val d = dist(w, cand, maxDist)
             val s = score(cand, base)
             if (d <= maxDist && (d < bestD || (d == bestD && s > bestScore))) { best = cand; bestD = d; bestScore = s }
+        }
+        if (maxDist >= 2 && bestD > 1 && w.length >= 5 && w[1] in 'a'..'z' && w[1] != w[0]) {
+            val second = w[1].toString()
+            for ((cand, base) in dict.subMap(second, second + '\uffff')) {
+                if (kotlin.math.abs(cand.length - w.length) > maxDist) continue
+                val d = dist(w, cand, maxDist)
+                val s = score(cand, base)
+                if (d <= maxDist && (d < bestD || (d == bestD && s > bestScore))) { best = cand; bestD = d; bestScore = s }
+            }
         }
         return best
     }

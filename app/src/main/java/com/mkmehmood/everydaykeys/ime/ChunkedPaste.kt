@@ -2,10 +2,14 @@ package com.mkmehmood.everydaykeys.ime
 
 import android.view.inputmethod.InputConnection
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withContext
 import java.io.Reader
+import kotlin.coroutines.ContinuationInterceptor
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.coroutineContext
 
 /** Concatenates several readers, putting a newline between them (used to merge clipboard items). */
 class JoinReader(private val openers: List<() -> Reader>) : Reader() {
@@ -36,24 +40,37 @@ object ChunkedPaste {
     suspend fun run(
         reader: Reader, total: Int, chunk: Int, delayMs: Long,
         ic: () -> InputConnection?, onProgress: (Float?) -> Unit
-    ) = withContext(Dispatchers.IO) {
-        reader.use { r ->
-            val buf = CharArray(chunk + 1)
-            var done = 0
-            while (isActive) {
-                var n = r.read(buf, 0, chunk)
-                if (n <= 0) break
-                if (Character.isHighSurrogate(buf[n - 1])) {
-                    val nx = r.read()
-                    if (nx >= 0) buf[n++] = nx.toChar()
+    ): Boolean {
+        val callbackContext: CoroutineContext =
+            coroutineContext[ContinuationInterceptor] ?: Dispatchers.Unconfined
+        return withContext(Dispatchers.IO) {
+            var committed = 0
+            var aborted = false
+            try {
+                reader.use { r ->
+                    val buf = CharArray(chunk + 1)
+                    var done = 0
+                    while (isActive) {
+                        var n = r.read(buf, 0, chunk)
+                        if (n <= 0) break
+                        if (Character.isHighSurrogate(buf[n - 1])) {
+                            val nx = r.read()
+                            if (nx >= 0) buf[n++] = nx.toChar()
+                        }
+                        val conn = ic()
+                        if (conn == null) { aborted = true; break }
+                        conn.commitText(String(buf, 0, n), 1)
+                        committed += n
+                        done += n
+                        val p = if (total > 0) (done.toFloat() / total).coerceAtMost(1f) else null
+                        withContext(callbackContext) { onProgress(p) }
+                        if (delayMs > 0) delay(delayMs)
+                    }
                 }
-                val conn = ic() ?: break
-                conn.commitText(String(buf, 0, n), 1)
-                done += n
-                onProgress(if (total > 0) (done.toFloat() / total).coerceAtMost(1f) else null)
-                delay(delayMs)
+            } finally {
+                withContext(callbackContext + NonCancellable) { onProgress(null) }
             }
+            !aborted && committed > 0
         }
-        onProgress(null)
     }
 }

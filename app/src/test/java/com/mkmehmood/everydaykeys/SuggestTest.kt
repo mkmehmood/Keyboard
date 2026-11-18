@@ -81,4 +81,23 @@ class SuggestTest {
         assertEquals("Hello", Suggest.complete("Hel", 1).first())
         assertEquals("HELLO", Suggest.complete("HEL", 1).first())
     }
+
+    @Test fun firstLetterTyposAreSuggestedAndCorrected() {
+        assertEquals("hello", Suggest.correct("gello", 1))
+        assertEquals("hello", Suggest.correct("ello", 1))
+        assertEquals("the", Suggest.correct("xthe", 1))
+        assertTrue("hello" in Suggest.suggest("gello", emptyList(), 3, true))
+        assertTrue("hello" in Suggest.suggest("ello", emptyList(), 3, true))
+    }
+
+    @Test fun contractionsAreSuggestedWhenTypedWithoutApostrophe() {
+        assertTrue("don't" in Suggest.suggest("dont", emptyList(), 3, true))
+        assertTrue("I'm" in Suggest.suggest("im", emptyList(), 3, true))
+    }
+
+    @Test fun revertedTwoLetterContractionIsKept() {
+        assertEquals("I'm", Suggest.correct("im", 1))
+        Suggest.keep("im")
+        assertEquals(null, Suggest.correct("im", 1))
+    }
 }
